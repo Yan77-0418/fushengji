@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>浮生记 · 导出</title>
+<style>
+  html,body{height:100%}
+  body{margin:0;background:#fbf8f1;color:#4a3f2b;
+    font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif}
+  .wrap{max-width:900px;margin:0 auto;padding:22px}
+  .hd{display:flex;align-items:center;justify-content:space-between;gap:16px;
+    padding-bottom:12px;border-bottom:1px solid #e5dac6}
+  .hd b{font-size:17px;color:#2c5c43}
+  .hd span{font-size:12px;color:#8b7f68}
+  .viewer{margin-top:16px;background:#fff;border:1px solid #e5dac6;border-radius:12px;
+    padding:16px;min-height:260px;max-height:68vh;overflow:auto;text-align:center}
+  .viewer img{max-width:100%;height:auto}
+  .viewer iframe{width:100%;height:60vh;border:0;background:#fff}
+  .filebox{padding:56px 12px;color:#8b7f68;font-size:14px}
+  .filebox .ico{font-size:42px;display:block;margin-bottom:10px}
+  .bar{margin-top:16px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .msg{font-size:13px;color:#6d6150}
+  button{padding:10px 18px;border:0;border-radius:9px;background:#2c5c43;color:#fff;
+    cursor:pointer;font-size:13px;white-space:nowrap}
+  button:hover{background:#214b37}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hd"><b>浮生记 · 时间树导出</b><span id="fname"></span></div>
+  <div class="viewer" id="viewer"><div class="msg">正在读取导出内容…</div></div>
+  <div class="bar">
+    <div class="msg" id="msg">正在打开保存窗口…</div>
+    <button id="saveBtn" hidden>保存到本地</button>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+  var qs = new URLSearchParams(location.search);
+  var token = qs.get('token') || '';
+  var name = qs.get('name') || '导出文件';
+  var dataKey = 'fs_save_data_' + token;
+  var statusKey = 'fs_save_status_' + token;
+  var viewer = document.getElementById('viewer');
+  var msg = document.getElementById('msg');
+  var btn = document.getElementById('saveBtn');
+  document.getElementById('fname').textContent = name;
+  var started = false;
+
+  function tellParent(obj) {
+    try { if (window.opener) window.opener.postMessage(obj, '*'); } catch (e) {}
+  }
+  function ready() { tellParent({ __fsReady: 1, token: token }); }
+  function ack() { tellParent({ __fsSaveAck: 1, token: token }); }
+  function report(status) {
+    try { localStorage.setItem(statusKey, status); } catch (e) {}
+    tellParent({ __fsSaveState: 1, token: token, status: status });
+  }
+  function later() { setTimeout(function () { try { window.close(); } catch (e) {} }, 500); }
+  function blobFromDataUrl(u) {
+    var comma = u.indexOf(','), meta = u.slice(0, comma), b64 = u.slice(comma + 1);
+    var bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) & 0xff;
+    var mime = (meta.match(/^data:([^;]+)/) || [])[1] || 'application/octet-stream';
+    return new Blob([bytes], { type: mime });
+  }
+
+  /* payload: { blob: Blob, preview: dataURL, name: string, dataUrl: string } */
+  function init(payload) {
+    if (started) return;
+    started = true;
+    var blob = payload.blob;
+    var preview = payload.preview || '';
+    if (payload.name) { name = payload.name; document.getElementById('fname').textContent = name; }
+    var mime = (blob.type || '').toLowerCase();
+
+    function makeUrl() {
+      return payload.dataUrl || URL.createObjectURL(blob);
+    }
+    var fileUrl = makeUrl();
+    if (preview && /^data:image\//.test(preview)) {
+      viewer.innerHTML = '<img src="' + preview + '" alt="时间树导出预览">';
+    } else if (/^image\//.test(mime)) {
+      viewer.innerHTML = '<img src="' + fileUrl + '" alt="导出预览">';
+    } else if (mime === 'application/pdf') {
+      viewer.innerHTML = '<iframe src="' + fileUrl + '" title="导出预览"></iframe>';
+    } else {
+      viewer.innerHTML = '<div class="filebox"><span class="ico">📄</span>' +
+        '<div>' + (name.indexOf('.doc') >= 0 ? 'Word 文档需要在本机用 Word / WPS 打开。' : '此格式暂不支持网页内预览。') + '</div></div>';
+    }
+
+    function finish(status, text) {
+      report(status);
+      msg.textContent = text;
+      later();
+    }
+    function download() {
+      var a = document.createElement('a');
+      a.href = fileUrl; a.download = name;
+      document.body.appendChild(a); a.click();
+      setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 300);
+      finish('download:' + name, '已下载到浏览器默认位置');
+    }
+    function save(fromClick) {
+      if (typeof window.showSaveFilePicker !== 'function') {
+        btn.hidden = false; btn.textContent = '下载到本地';
+        msg.textContent = '当前窗口不支持系统另存为，可直接下载到本地';
+        return;
+      }
+      window.showSaveFilePicker({ suggestedName: name }).then(function (handle) {
+        return handle.createWritable().then(function (w) {
+          return w.write(blob).then(function () { return w.close(); });
+        });
+      }).then(function () {
+        finish('done:' + name, '已保存到你选择的位置');
+      }).catch(function (e) {
+        var n = String((e && e.name) || e || '');
+        if (/abort/i.test(n)) { finish('cancel', '已取消保存'); return; }
+        if (!fromClick && /security|gesture|activation|permission|notallowed|denied/i.test(n)) {
+          btn.hidden = false;
+          msg.textContent = '请点「保存到本地」选择保存位置';
+          return;
+        }
+        btn.hidden = false;
+        btn.textContent = '下载到本地';
+        msg.textContent = '系统另存为不可用，可直接下载到本地';
+      });
+    }
+    btn.addEventListener('click', function () {
+      if (btn.textContent === '下载到本地') download(); else save(true);
+    });
+    ack();
+    report('pending');
+    save(false);
+  }
+
+  /* 主通道：接收浮生记主页面 postMessage 推来的文件对象（不依赖共享 localStorage） */
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || d.__fsPush !== 1 || d.token !== token) return;
+    init({ blob: d.blob, preview: d.preview || '', name: d.name || '' });
+  });
+
+  /* 就绪通知：告诉主页面可以把文件推送过来了 */
+  ready();
+  setTimeout(ready, 200);
+  setTimeout(ready, 600);
+
+  /* 兜底通道：同源普通浏览器里 localStorage 共享时，从存储读取 */
+  var tries = 0;
+  (function load() {
+    if (started) return;
+    var raw = '';
+    try { raw = localStorage.getItem(dataKey) || ''; } catch (e) {}
+    if (!raw && tries++ < 150) { setTimeout(load, 100); return; }
+    if (!token || !raw) {
+      viewer.innerHTML = '<div class="filebox"><span class="ico">📄</span>导出数据未找到，请回到浮生记重新点击「导出」。</div>';
+      msg.textContent = '导出数据未找到';
+      report('fail');
+      return;
+    }
+    var dataUrl = raw, preview = '';
+    try { var o = JSON.parse(raw); if (o && o.data) { dataUrl = o.data; preview = o.preview || ''; } } catch (e) {}
+    init({ blob: blobFromDataUrl(dataUrl), preview: preview, name: '', dataUrl: dataUrl });
+  })();
+})();
+</script>
+</body>
+</html>
